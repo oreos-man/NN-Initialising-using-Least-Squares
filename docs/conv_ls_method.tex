@@ -1,188 +1,271 @@
 \documentclass[11pt]{article}
-\usepackage[margin=1.1in]{geometry}
-\usepackage{amsmath,amssymb}
-\usepackage{booktabs}
-\usepackage{parskip}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{bm}
+\usepackage{enumitem}
+\usepackage{xcolor}
 
-\title{Least-Squares Initialisation for Convolutional Layers}
+\newcommand{\ReLU}{\operatorname{ReLU}}
+\newcommand{\Conv}{\operatorname{Conv}}
+\newcommand{\Squeeze}{\operatorname{Squeeze}}
+\newcommand{\softmax}{\operatorname{softmax}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+
+\title{Initialisation using least squares for convolutional neural networks}
 \author{Orion Stylianou}
-\date{\today}
+\date{July 2026}
 
 \begin{document}
+
 \maketitle
 
-\section{The obstruction}
+\section{Introduction}
 
-For dense layers the collapse is natural: a product of matrices is a matrix, so a
-single Student matrix can be least-squares fit to several Teacher operations at once.
+In this article we describe a method to initialise the convolutional layer of a
+small convolutional network using the final trained weights of a larger
+convolutional network. It is the analogue, for convolutional layers, of the
+least-squares method for dense-layer networks.
 
-Convolutions do not behave this way. The Teacher here is three stride-2 convolutions,
-so each layer halves the spatial size while growing the channel count:
+As before, we refer to the former as the \emph{Student} and to the latter as the
+\emph{Teacher}. The Teacher has three convolutional layers and the Student has
+one. Both are trained on CIFAR-10, the Student after initialisation.
+
+The core idea is the same as in the dense case: we choose a point in the
+Teacher, and we find the Student weights that best reproduce the Teacher's
+output at that point, in the least-squares sense. Here the Student has only one
+convolutional layer, so we solve just one least-squares problem: the Student's
+convolution is fitted to the output of the Teacher's third convolution. The
+Student then reuses the Teacher's trained linear layer, so that once the
+Student's convolution matches the Teacher's, the rest of the two networks agree.
+
+\section{Set-up}
+
+Let $x_i \in \R^{3 \times 32 \times 32}$ be the $i$th of $n$ input images
+(normalised per colour channel).
+
+\subsection{The Teacher}
+
+The Teacher has three convolutional layers, each with kernel size $3$, stride
+$2$ and padding $1$, so that each layer halves the spatial size. Writing
+$h_i^{(j)}$ for the output of the $j$th convolution \emph{before} its ReLU, the
+Teacher is
+\begin{align*}
+  h_i^{(1)} &= \Conv_1[x_i] \in \R^{8 \times 16 \times 16}, \\
+  h_i^{(2)} &= \Conv_2\!\left[\ReLU[h_i^{(1)}]\right] \in \R^{16 \times 8 \times 8}, \\
+  h_i^{(3)} &= \Conv_3\!\left[\ReLU[h_i^{(2)}]\right] \in \R^{32 \times 4 \times 4}, \\
+  h_i^{(4)} &= \Squeeze\!\left[\ReLU[h_i^{(3)}]\right] \in \R^{512},
+\end{align*}
+where $\Squeeze$ flattens a $32 \times 4 \times 4$ array into a vector of length
+$512$. The output of the Teacher is then
 \[
-  3 \times 32 \times 32
-  \;\longrightarrow\; 8 \times 16 \times 16
-  \;\longrightarrow\; 16 \times 8 \times 8
-  \;\longrightarrow\; 32 \times 4 \times 4 ,
+  f_\theta(x_i) = \softmax\!\left[W_1 h_i^{(4)}\right],
+  \qquad W_1 \in \R^{10 \times 512},
 \]
-each with kernel $3$, stride $2$, padding $1$. A single stride-1 convolution cannot
-change the spatial size at all, so a one-conv Student simply cannot map $32\times32$ to
-$4\times4$. The collapse has to be set up differently before least squares can be
-applied.
+where $W_1$ is the Teacher's linear layer.
 
-\section{Step 1: buy the downsampling with a fixed reshuffle}
+\subsection{The Student}
 
-Rather than ask the Student's convolution to downsample, we downsample the
-\emph{input} first, using a fixed transform $T$ with no learnable parameters, chosen so
-that the Student's convolution begins at the Teacher's final $4\times4$ resolution.
-
-The point is that $T$ does not discard spatial information --- it \emph{relocates} it
-into channels. Cut the image into a $4\times4$ grid of blocks and flatten each block
-into a long channel vector sitting at that grid cell. Two versions were run:
-
-\begin{itemize}
-  \item \textbf{Exp 1 (``stack'')}: each $8\times8$ block, over $3$ colours, becomes
-        $3\cdot 8\cdot 8 = 192$ channels. Implemented as
-        \texttt{pixel\_unshuffle(x,\,8)}. Losslesss --- a pure relabelling of position
-        as channel.
-  \item \textbf{Exp 2 (``pool'')}: average-pool $2\times2$ first ($32 \to 16$), then
-        fold by $4$, giving $3\cdot 4\cdot 4 = 48$ channels. Lossy, but four times
-        narrower.
-\end{itemize}
-
-Either way the Student sees a $D \times 4 \times 4$ input and is
+The Student has a single convolutional layer, with kernel size $2$ and stride
+$1$. A stride-1 convolution does not change the spatial size, so it cannot take
+a $32 \times 32$ image to the $4 \times 4$ size of $h_i^{(3)}$ by itself.
+Instead, the image is first passed through a fixed transform
 \[
-  \text{image} \;\xrightarrow{\;T\;}\; D\times4\times4
-  \;\xrightarrow{\;\text{one conv } 2\times2,\ \text{stride }1,\ \text{`same'}\;}\;
-  32\times4\times4 \;\xrightarrow{\ \mathrm{ReLU}\ }\; \text{flatten (512)}
-  \;\xrightarrow{\ W_1\ }\; 10 .
+  T : \R^{3 \times 32 \times 32} \to \R^{D \times 4 \times 4},
 \]
-Here $W_1$ is the Teacher's own trained classifier head, copied in and \emph{frozen}.
-Freezing it means the comparison later cannot be contaminated by the head adapting to
-one initialisation or the other.
+which has no learnable parameters and moves spatial information into the
+channels (the two choices of $T$ are given in Section~\ref{sec:experiments}).
+The Student is then
+\begin{align*}
+  h_i'^{(1)} &= W' \, T(x_i) \in \R^{32 \times 4 \times 4}, \\
+  h_i'^{(2)} &= \Squeeze\!\left[\ReLU[h_i'^{(1)}]\right] \in \R^{512}, \\
+  f_{\theta'}(x_i) &= \softmax\!\left[W_1 h_i'^{(2)}\right],
+\end{align*}
+where $W' \in \R^{32 \times D \times 2 \times 2}$ is the weight tensor of the
+Student's convolution and $W' \, T(x_i)$ denotes the convolution of $T(x_i)$
+with $W'$, defined precisely in Section~\ref{sec:conv}. Note that the Student
+uses the \emph{same} $W_1$ as the Teacher.
 
-The least-squares target is the Teacher's third convolution output taken
-\textbf{before} its ReLU, written $h^{(3)}$, of shape $32\times4\times4$. Using the
-pre-activation is consistent with the dense results, and is the right choice for a
-linear solve: the ReLU is precisely the part that is not linearly reproducible.
+Since $h_i'^{(1)}$ and $h_i^{(3)}$ have the same shape, if
+$h_i'^{(1)} \approx h_i^{(3)}$ then $h_i'^{(2)} \approx h_i^{(4)}$, and hence
+$f_{\theta'}(x_i) \approx f_\theta(x_i)$.
 
-\section{Step 2: a convolution is a matrix multiply}
+\subsection{Padding}
+\label{sec:padding}
 
-This is the core of the method.
+For the output of the Student's convolution to be $4 \times 4$, the input
+$T(x_i)$ is padded with zeros (`same' padding). With a $2 \times 2$ kernel this
+padding cannot be symmetric: we add one row of zeros at the bottom and one
+column of zeros on the right, and none at the top or left. Write
+$\widetilde{T}(x_i) \in \R^{D \times 5 \times 5}$ for the padded array.
 
-Fix one of the $16$ output positions on the $4\times4$ grid. The convolution reads a
-$2\times2$ window there across all $D$ channels --- that is $D k^2$ numbers. Flatten
-them into one column. Doing this for every position of every image and stacking the
-columns gives the \emph{patch matrix}
+\section{General method}
+
+\paragraph{The least-squares problem.}
+We approximate
 \[
-  P \in \mathbb{R}^{\,D k^2 \,\times\, 16 N},
+  W' \, T(x_i) \approx h_i^{(3)},
 \]
-which is the standard \texttt{im2col} construction (\texttt{F.unfold} in the code).
-With $N = 50\,000$ images that is $768 \times 800\,000$ for Exp 1, and
-$192 \times 800\,000$ for Exp 2.
-
-Once $P$ is formed, the convolution is literally a matrix product: the Student's
-pre-ReLU output is $W P$, where $W \in \mathbb{R}^{32 \times D k^2}$ has one row per
-output channel. Flattening the Teacher's targets the same way into
-$Y \in \mathbb{R}^{32 \times 16N}$, fitting the convolution becomes an ordinary
-least-squares problem,
+by minimising the least-squares function
 \[
-  \min_{W} \; \bigl\| W P - Y \bigr\|_F^2 ,
+  \mathcal{L}(W') = \frac{1}{n} \sum_{i=1}^{n}
+  \norm{W' \, T(x_i) - h_i^{(3)}}_2^2
 \]
-identical in form to the dense case. Solving it and reshaping the answer from
-$32 \times D k^2$ to $(32, D, k, k)$ yields a convolution kernel directly.
+over $W'$, where the norm is taken over all $32 \times 4 \times 4$ entries.
 
-So the whole method is: \emph{reshape the convolution into a matrix problem, solve it
-exactly as in the dense case, reshape back.}
+\subsection{The convolution as a matrix product}
+\label{sec:conv}
 
-\section{Step 3: solving it without building $P$}
-
-$P$ is too large to form --- for Exp 1 it is $768 \times 800\,000$ floats, about
-$2.5$\,GB in single precision. It is never built. Instead the two moments the normal
-equations require are accumulated batch by batch,
+To solve this we write the convolution as a matrix product. Index the
+entries of $W'$ as $W'_{c,d,u,v}$, where $c \in \{1,\dots,32\}$ is the output
+channel, $d \in \{1,\dots,D\}$ is the input channel and $u,v \in \{0,1\}$ give
+the position in the $2 \times 2$ kernel. The convolution at output position
+$(p,q)$, $p,q \in \{0,1,2,3\}$, is
 \[
-  P P^\top \in \mathbb{R}^{768 \times 768},
+  \left(W' \, T(x_i)\right)_{c,p,q}
+  = \sum_{d=1}^{D} \sum_{u=0}^{1} \sum_{v=0}^{1}
+    W'_{c,d,u,v} \, \widetilde{T}(x_i)_{d,\,p+u,\,q+v}.
+\]
+For each image $i$ and position $(p,q)$, let $\pi_{i,p,q} \in \R^{4D}$ be the
+vector of the $4D$ numbers $\widetilde{T}(x_i)_{d,\,p+u,\,q+v}$ that the kernel
+reads there, ordered by $(d,u,v)$. Let $W \in \R^{32 \times 4D}$ be $W'$ with
+each output channel $c$ flattened into a row, in the same $(d,u,v)$ order. Then
+\[
+  \left(W' \, T(x_i)\right)_{:,p,q} = W \pi_{i,p,q},
+\]
+which is an ordinary matrix--vector product.
+
+Now let $P \in \R^{4D \times 16n}$ be the matrix whose columns are the
+$\pi_{i,p,q}$ over all images and all $16$ positions, and let
+$Y \in \R^{32 \times 16n}$ be the matrix whose corresponding columns are
+$h^{(3)}_{i,\,:,p,q}$. The least-squares function becomes
+\[
+  \mathcal{L}(W) = \frac{1}{n}\,\norm{W P - Y}_F^2,
+\]
+which has exactly the form of the dense case.
+
+\paragraph{Solving.}
+Differentiating with respect to $W$ and setting the gradient to zero gives
+\[
+  \nabla_{W}\mathcal{L}(W) = 0 \in \R^{32 \times 4D}
+  \iff \frac{2}{n}\,(W P - Y)P^\top = 0
+  \implies W = Y P^\top (P P^\top)^{-1}.
+\]
+We then reshape this $32 \times 4D$ matrix back into a
+$32 \times D \times 2 \times 2$ tensor, using the same $(d,u,v)$ order, and name
+it $\hat{W}'$.
+
+\subsection{Invertibility and regularisation}
+\label{sec:ridge}
+
+The closed form above requires the Gram matrix $P P^\top \in \R^{4D \times 4D}$
+to be invertible. In the dense case we handled this with the pseudoinverse;
+here we instead add a small multiple of the identity, and minimise
+\[
+  \mathcal{L}_\lambda(W) = \frac{1}{n}\left(\norm{W P - Y}_F^2
+  + \lambda \norm{W}_F^2\right).
+\]
+Setting the gradient to zero now gives
+\[
+  \frac{2}{n}\left((W P - Y)P^\top + \lambda W\right) = 0
+  \implies W\left(P P^\top + \lambda I\right) = Y P^\top
+  \implies \hat{W} = Y P^\top \left(P P^\top + \lambda I\right)^{-1}.
+\]
+For $\lambda > 0$ the matrix $P P^\top + \lambda I$ is positive definite, so it
+is always invertible. As before, we reshape $\hat{W}$ into the tensor
+$\hat{W}' \in \R^{32 \times D \times 2 \times 2}$. We take
+\[
+  \lambda = 10^{-3} \cdot \frac{1}{4D}\operatorname{tr}\!\left(P P^\top\right),
+\]
+that is, $10^{-3}$ times the mean of the diagonal entries of $P P^\top$, so that
+$\lambda$ is in proportion to the size of the entries of $P P^\top$.
+
+In practice we do not compute the inverse; we solve the linear system
+$\hat{W}(P P^\top + \lambda I) = Y P^\top$ for $\hat{W}$ directly.
+
+\subsection{Computing the solution without forming $P$}
+
+The matrix $P$ has $16n$ columns. With all $n = 50{,}000$ training images this
+is $800{,}000$ columns, which is too large to hold in memory. However, the
+solution only needs
+\[
+  P P^\top \in \R^{4D \times 4D}
+  \qquad\text{and}\qquad
+  Y P^\top \in \R^{32 \times 4D},
+\]
+whose sizes do not depend on $n$. Since both are sums over the columns of $P$
+and $Y$, we split the images into batches, compute $P_b P_b^\top$ and
+$Y_b P_b^\top$ for each batch $b$, and add them up:
+\[
+  P P^\top = \sum_b P_b P_b^\top,
   \qquad
-  Y P^\top \in \mathbb{R}^{32 \times 768},
+  Y P^\top = \sum_b Y_b P_b^\top.
 \]
-whose sizes do not depend on $N$ at all: together about $2.4$\,MB, a thousandfold
-saving. The ridge solution is then
+
+\subsection{Biases}
+
+Unlike the dense case, we do not absorb a bias here. Only the weights $W'$ are
+fitted, and the bias of the Student's convolution is set to zero.
+
+\subsection{Initialising and training the Student}
+
+We initialise the Student's convolution with $\hat{W}'$ (and zero bias), and
+copy the Teacher's trained $W_1$ into the Student's linear layer. $W_1$ is then
+\emph{frozen}: during training only the Student's convolution is updated.
+
+To measure the effect of the initialisation, we compare the Student with a
+network that is identical in every respect (same $T$, same convolution shape,
+same frozen $W_1$, same training) except that its convolution is initialised
+randomly, with PyTorch's default initialisation.
+
+\subsection{Checking the construction}
+
+The reshaping between $W'$ and $W$, and the padding, must be done in exactly the
+same way when building $P$ and when the Student's convolution is applied;
+otherwise the fitted weights are scrambled without any error being raised. To
+check this, before the experiments are run we draw a random tensor $W'_{\text{true}}$, form the
+\emph{linear} target $W'_{\text{true}} \, T(x)$ (no ReLU) for a batch of random
+inputs, and solve with $\lambda$ close to zero. For a linear target the least-squares
+solution must recover $W'_{\text{true}}$, and we require every entry to agree
+to within $10^{-3}$.
+
+\section{The two experiments}
+\label{sec:experiments}
+
+Both experiments use $T$ to cut the image into a $4 \times 4$ grid of blocks and
+place the contents of each block into the channels at that grid position. They
+differ in whether the image is pooled first.
+
+\paragraph{Experiment 1 (stack).}
+Each $8 \times 8$ block, over the $3$ colour channels, becomes a vector of
+$3 \cdot 8 \cdot 8 = 192$ channels:
 \[
-  \boxed{\;W \;=\; Y P^\top \bigl( P P^\top + \lambda I \bigr)^{-1}\;}
-  \qquad
-  \lambda \;=\; 10^{-3} \cdot \operatorname{mean}\bigl(\operatorname{diag}(P P^\top)\bigr).
+  T(x)_{(c,u,v),\,p,\,q} = x_{c,\;8p+u,\;8q+v},
+  \qquad c \in \{1,2,3\},\; u,v \in \{0,\dots,7\},\; p,q \in \{0,\dots,3\},
 \]
+so $D = 192$. No information is lost: every pixel appears exactly once. Here
+$4D = 768$, so $P \in \R^{768 \times 800{,}000}$ and
+$P P^\top \in \R^{768 \times 768}$.
 
-Two things are worth noting. First, scaling $\lambda$ by the mean diagonal of
-$PP^\top$ makes it \emph{scale-free}: it adapts to whatever magnitude the features
-happen to have, instead of being an absolute constant that would have to be retuned
-per transform. Second, this ridge term is why the convolutional track never showed the
-weight-norm explosion that the unregularised dense solve produces on CIFAR-10.
-
-In practice the system is solved rather than inverted (\texttt{torch.linalg.solve}),
-and the fit residual
+\paragraph{Experiment 2 (pool).}
+The image is first average-pooled over $2 \times 2$ squares, from
+$32 \times 32$ to $16 \times 16$:
 \[
-  \tfrac{1}{N}\Bigl[\operatorname{tr}\bigl(W P P^\top W^\top\bigr)
-  - 2\operatorname{tr}\bigl(W (Y P^\top)^\top\bigr) + \|Y\|_F^2 \Bigr]
+  \bar{x}_{c,s,t} = \frac{1}{4} \sum_{u=0}^{1} \sum_{v=0}^{1} x_{c,\;2s+u,\;2t+v},
+  \qquad s,t \in \{0,\dots,15\},
 \]
-is recovered from the same moments, so the data never has to be revisited.
+and then each $4 \times 4$ block of $\bar{x}$ becomes a vector of
+$3 \cdot 4 \cdot 4 = 48$ channels:
+\[
+  T(x)_{(c,u,v),\,p,\,q} = \bar{x}_{c,\;4p+u,\;4q+v},
+  \qquad u,v \in \{0,\dots,3\},
+\]
+so $D = 48$. This loses information, but the Student's convolution is four times
+narrower. Here $4D = 192$, so $P \in \R^{192 \times 800{,}000}$ and
+$P P^\top \in \R^{192 \times 192}$.
 
-\section{Details that would silently break it}
-
-Three conventions have to agree, and a bug in any of them produces a plausible but
-wrong kernel rather than an error.
-
-\textbf{Even-kernel padding.} With $k = 2$, `same' padding cannot be symmetric; the
-derived padding is $(0,1,0,1)$, one-sided. The identical padding is applied both when
-building $P$ and in the Student's forward pass, so the solved $W$ and the convolution
-that actually runs agree exactly.
-
-\textbf{Flatten order.} \texttt{F.unfold} orders each patch as (channel, row, column),
-and the reshape \texttt{.view(32, D, k, k)} unpacks in that same order. If the two
-disagreed the kernel would be a scrambled version of the right answer.
-
-\textbf{A check that catches both.} The sanity routine draws a random $W_{\text{true}}$,
-builds a genuinely \emph{linear} target (a convolution with no ReLU), solves with
-$\lambda \approx 0$, and asserts $\max|W - W_{\text{true}}| < 10^{-3}$. On a linear
-target least squares must be exact, so any padding or ordering error fails loudly. It
-passes for both transforms.
-
-\textbf{No intercept.} Unlike the dense method, which absorbs the bias by appending a
-row of ones, the convolutional solve fits weights only and the Student's conv bias is
-explicitly set to zero. Appending a constant row to $P$ would recover the bias term;
-this was a deliberate simplification rather than an oversight, and is a natural thing
-to vary.
-
-\section{Experimental setup and result}
-
-The Student and the random baseline are identical in every respect --- same $T$, same
-convolution shape, same frozen Teacher head, same fine-tuning --- and differ only in
-how the convolution is initialised, so any gap is attributable to the initialisation
-alone. Teacher and both Students use SGD, learning rate $0.05$, momentum $0.9$, batch
-size $256$, $20$ epochs each, with no batch normalisation, dropout, or augmentation.
-
-\begin{center}
-\begin{tabular}{lccccc}
-\toprule
- & LS init & random init & LS final & random final & gap \\
-\midrule
-Exp 1 (stack, $D=192$) & $31.3$ & $9.7$ & $38.02$ & $38.98$ & $-0.96$ \\
-Exp 2 (pool, $D=48$)   & $31.4$ & $9.9$ & $43.39$ & $43.46$ & $-0.06$ \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\noindent (Six seeds each; Teacher reaches $59.6\%$.)
-
-The initialisation advantage is large and unambiguous --- around $+21.5$ percentage
-points before any training --- and it disappears entirely under fine-tuning. This is
-the same signature as the $0$HL dense Students: the least-squares head start is real
-but not durable.
-
-Two further observations. The lossy transform is the better one on both counts: Exp 2
-finishes roughly $5$ points higher than Exp 1 and is far steadier across seeds
-(standard deviation of the gap $0.48$ against $1.78$), despite discarding information
-that Exp 1 keeps. And the frozen head is a strong constraint --- both Students are
-fine-tuning a single convolution against a classifier they cannot adjust, which may be
-part of why the initial advantage is so readily erased.
+In both experiments the Student's convolution maps $D$ channels to $32$, and is
+initialised with $\hat{W}'$ as described above.
 
 \end{document}

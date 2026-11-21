@@ -1,0 +1,271 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{bm}
+\usepackage{enumitem}
+\usepackage{xcolor}
+
+\newcommand{\ReLU}{\operatorname{ReLU}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Wt}{\widetilde{W}}
+\newcommand{\xt}{\tilde{x}}
+\newcommand{\yt}{\tilde{y}}
+\newcommand{\Xt}{\widetilde{X}}
+\newcommand{\Yt}{\widetilde{Y}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\pinv}[1]{#1^{+}}
+
+\title{Initialisation using least squares for dense-layer neural networks}
+\author{Orion Stylianou}
+\date{June 2026}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+
+In this article we describe a method to initialise the weight matrices of a
+neural network using the final trained weights of a larger neural network.
+
+We refer to the former as the \emph{Student} and to the latter as the
+\emph{Teacher}. The Student has the same type of activation function as the
+Teacher and is trained, after initialisation, on the same data set as the
+Teacher.
+
+Let the Student be an $M$ hidden-layer network ($M$HL net) and the Teacher be an
+$N$ hidden-layer network ($N$HL net), where $M < N$. The Teacher then has the
+form
+\[
+  W_{N+1}\,A_N\!\left[W_N\,A_{N-1}\!\left[W_{N-1}\,A_{N-2}\!\left[\;\cdots\;
+  A_2\!\left[W_2\,A_1\!\left[W_1 x\right]\right]\right]\right]\right],
+\]
+where $A_1,A_2,\dots,A_N$ are element-wise activation functions,
+$W_1,W_2,\dots,W_{N+1}$ are its weight matrices, and $x$ is an example input.
+We assume throughout that the biases have been absorbed (see
+Section~\ref{sec:biases}). Hence the $N$HL Teacher has $2N+1$ operations.
+
+Similarly, the Student has the form
+\[
+  W'_{M+1}\,A_M\!\left[W'_M\,A_{M-1}\!\left[W'_{M-1}\,A_{M-2}\!\left[\;\cdots\;
+  A_2\!\left[W'_2\,A_1\!\left[W'_1 x\right]\right]\right]\right]\right].
+\]
+
+The core idea is to approximate each of the Student's $M+1$ weight matrices with
+some sequence of the Teacher's $2N+1$ operations.  We start by approximating
+$W'_1$ using the first $n_1 \in \mathbb{N}$ of the Teacher's operations: we
+minimise a least-squares function $\mathcal{L}(W'_1)$ over $W'_1$, giving the
+approximation $\hat{W}'_1$. Next, we use $\hat{W}'_1$ in a new least-squares
+function $\mathcal{L}(W'_2)$ to approximate $W'_2$. This process continues until
+all $M+1$ Student weights have been approximated, after which we initialise the
+Student with them and train it.
+
+\section{Indexing}
+
+To formalise the approximation of the Student's weights, we use a
+coordinate-like indexing system.
+
+As above, we pair each $W'_i$, $i \in \{1,2,\dots,M+1\}$, with some number
+$n_i \in \mathbb{N}$ of operations from the Teacher. A natural way to express the
+chosen approximations for a Student of $M+1$ weight matrices is therefore the
+tuple
+\[
+  (n_1, n_2, \dots, n_{M+1}),
+\]
+where $n_i$ is the number of operations used to approximate $W'_i$, subject to
+\[
+  \sum_{i=1}^{M+1} n_i = 2N+1,
+\]
+and where an operation used in $n_i$ cannot be reused in $n_j$ for $j \ne i$.
+
+Using this indexing, for any Teacher--Student experiment we can compactly denote
+the depths of both the Student and the Teacher, as well as the choice of
+operations used to approximate each of the Student's weights.
+
+\paragraph{Example.}
+An experiment with a $2$HL Teacher:
+$$ W_3ReLU[W_2ReLU[W_1x]]$$
+and a $1$HL Student:
+$$W'_3ReLU[W'_1x]]$$
+where we approximate
+\[
+  W'_1x \approx \ReLU[W_1x]
+  \qquad\text{and}\qquad
+  W'_3\ReLU[W'_1x] \approx W_3\,\ReLU[W_2\ReLU[W_1x]],
+\]
+is denoted by $(2,3)$.
+
+\section{Set-up}
+
+We now give a more rigorous account of the method, starting with the set-up.
+
+Let $x_i \in \R^a$ be the $i$th of $k$ input examples, so that
+$X \in \R^{a \times k}$ is the matrix with the examples as its columns. Let
+$W_1 \in \R^{y_1 \times a}$, $W_2 \in \R^{y_2 \times y_1}$, \dots,
+$W_{N+1} \in \R^{y_{N+1} \times y_N}$ be the Teacher's weight matrices.
+
+We define the trained $N$HL Teacher network as
+\[
+  f_\theta(x_i) = W_{N+1}\,A_N\!\left[W_N\,A_{N-1}\!\left[\;\cdots\;
+  A_1\!\left[W_1 x_i\right]\right]\right],
+\]
+and the untrained $M$HL Student network as
+\[
+  f_{\theta'}(x_i) = W'_{M+1}\,A_M\!\left[W'_M\,A_{M-1}\!\left[\;\cdots\;
+  A_1\!\left[W'_1 x_i\right]\right]\right],
+\]
+where in both cases the biases are absorbed.
+
+\subsection{Absorbing the biases}
+\label{sec:biases}
+
+In general, we can absorb any bias $b\in\R^p$ from the expression $Wx+b$ where $W\in\R^{p\times q}$ is some matrix and $x\in\R^q$ some vector by augmenting $x$ and $W$ in the following way:
+\[
+  \xt =
+  \begin{bmatrix} x \\ 1 \end{bmatrix} \in \R^{q+1},
+  \qquad
+  \Wt = \begin{bmatrix} W & b \end{bmatrix} \in \R^{p \times (q+1)},
+\]
+so that
+\[
+  \Wt\,\xt = \begin{bmatrix} W & b \end{bmatrix}
+  \begin{bmatrix} x \\ 1 \end{bmatrix} = Wx + b.
+\]
+ We can therefore do this for each hidden layer in our neural networks and in this article bias absorption is assumed to have been carried out. The reason for doing this is ease of presenting the method.  
+
+\section{General method}
+
+Let the chosen partition of the Teacher's operations be
+$(n_1, n_2, \dots, n_{M+1})$ with
+\[
+  \norm{(n_1, n_2, \dots, n_{M+1})}_1
+  = \sum_{j=1}^{M+1} n_j = 2N+1.
+\]
+
+\paragraph{Approximating $W'_1$.}
+Following the index vector, we approximate
+\[
+  W'_1x_i \approx O_{n_1}x_i,
+\]
+Where $O_{n_1}$ is the product of the first $n_1$ operations of the Teacher.
+Let $h_j$ denote the Teacher's width after the first $n_1 + ... +n_j$ operations
+\\
+Define the
+target features $f_{i,1} := O_{n_1}x_i \in\R^{h_1}$ and let
+$F_1 \in \R^{h_1\times k}$ have $f_{i,1}$ as its $i$th column. To obtain the
+approximation we minimise the least-squares objective
+\[
+  \mathcal{L}(W'_1) = \frac{1}{k}\,\norm{W'_1 X - F_1}_F^2.
+\]
+Differentiating with respect to $W'_1$ and setting the gradient to zero gives
+\[
+  \nabla_{W'_1}\mathcal{L}(W'_1) = 0\in\R^{h_1\times a}
+  \iff \frac{2}{k}\,(W'_1 X - F_1)X^\top = 0
+  \implies W'_1 = F_1 X^\top (X X^\top)^{-1},
+\]
+which we name $\hat{W}'_1 \in\R^{h_1\times a}$.
+
+\paragraph{Approximating $W'_2$.}
+Using the index vector again, we approximate $W'_2$ with the next $n_2$
+operations after the first $n_1$:
+\[
+  W'_2A_1[\hat{W}'_1x_i] \approx O_{(n_2+n_1)}x_i
+\]
+
+Where, $O_{n_2+n_1}$ is the product of the first $n_2 + n_1$ operations of the Teacher. 
+
+Then, we proceed exactly as before:
+Let $f_{i,2} = O_{(n_2+n_1)}x_i  \in\R^{h_2}$
+
+So $F_2\in\R^{h_2\times k}$.
+Then let $\hat{X}= A_1\hat{W}'_1X\in\R^{h_1\times k}$. 
+With the above we form the least squares function $\mathcal{L}(W'_2) = \frac{1}{k}\norm{W'_2\hat{X}-F_2}_F^2$, which we will minimise for $W'_2$ to get:
+\[
+  \hat{W}'_2 = F_2 \hat{X}^\top (\hat{X} \hat{X}^\top)^{-1}\in\R^{h_2\times h_1}.
+\]
+
+We continue this process until the full set of the Student's initial weight
+matrices has been approximated:
+\[
+  \theta' = \big[\hat{W}'_1, \hat{W}'_2, \dots, \hat{W}'_{M+1}\big].
+\]
+We then use these to initialise the Student network.
+
+\subsection{Invertibility and the pseudoinverse}
+\label{sec:pinv}
+
+The closed form $W' = F X^\top (X X^\top)^{-1}$ requires the Gram matrix
+$X X^\top \in \R^{a \times a}$ to be invertible, which holds if and only if $X$
+has full row rank. When the examples are fewer than the input dimension ($k < a$) or are
+linearly dependent, $X X^\top$ is singular and the inverse does not exist. In
+this case we replace it with the Moore--Penrose pseudoinverse $\pinv{X}$ and
+take
+\[
+  \hat{W}' = F\,\pinv{X}.
+\]
+This $\pinv{X}$ always exists and is unique, and it returns the
+minimum-Frobenius-norm solution among all minimisers of
+$\norm{W' X - F}_F^2$; when $X X^\top$ is invertible it reduces to the previous
+expression, since $\pinv{X} = X^\top (X X^\top)^{-1}$ in that case. We therefore
+use $\pinv{X}$ throughout as the well-defined replacement for
+$X^\top (X X^\top)^{-1}$, and likewise $\pinv{\hat{X}}$ at later layers.
+
+\section{An example}
+
+Let $x_i \in \R^a$ be the $i$th of $k$ input examples, and let
+$W_1 \in \R^{b \times a}$, $W_2 \in \R^{c \times b}$ and $W_3 \in \R^{d \times c}$.
+We define a 2HL network as
+\[
+  f_\theta(x_i) = W_3\,\ReLU[W_2\,\ReLU[W_1 x_i]],
+  \qquad f_\theta : \R^a \to \R^d,
+\]
+where the bias has been absorbed, and a 1HL network as
+\[
+  f_{\theta'}(x_i) = W'_3\,\ReLU[W'_1 x_i].
+\]
+
+We want $f_{\theta'}(x_i) \approx f_\theta(x_i)$. One possible partition is
+$(2,3)$, under which
+\[
+  W'_1 \approx \ReLU[W_1], \qquad \text{so } W'_1 \in \R^{b \times a}.
+\]
+Define $X \in \R^{a \times n}$ with columns $x_i$, and $F_1 \in \R^{b \times n}$
+with columns $\ReLU[W_1 x_i]$. We minimise the least-squares function
+\[
+  \mathcal{L}(W'_1) = \frac{1}{n}\,\norm{W'_1 X - F_1}_F^2,
+\]
+and set $\nabla_{W'_1}\mathcal{L}(W'_1) = 0$, where $0 \in \R^{b \times a}$:
+\begin{align*}
+  \nabla_{W'_1}\mathcal{L}(W'_1) = 0
+    &\iff \frac{2}{n}\,(W'_1 X - F_1)X^\top = 0 \\
+    &\implies W'_1 X X^\top = F_1 X^\top \\
+    &\implies W'_1 = F_1 X^\top (X X^\top)^{-1}.
+\end{align*}
+We denote this by $\hat{W}'_1$, so that
+\[
+  \hat{W}'_1 = F_1 X^\top (X X^\top)^{-1}.
+\]
+
+Now to find $W'_3$, we minimise the similar least-squares function
+\[
+  \mathcal{L}(W'_3) = \frac{1}{n}\,\norm{W'_3 \hat{X} - F_2}_F^2,
+\]
+where $\hat{X} := \ReLU[\hat{W}'_1 X] \in \R^{b \times n}$,
+$F_2 \in \R^{d \times n}$ has columns $f_\theta(x_i)$, and
+$W'_3 \in \R^{d \times b}$. As before, setting
+$\nabla_{W'_3}\mathcal{L}(W'_3) = 0$, where $0 \in \R^{d \times b}$:
+\begin{align*}
+  \nabla_{W'_3}\mathcal{L}(W'_3) = 0
+    &\iff \frac{2}{n}\,(W'_3 \hat{X} - F_2)\hat{X}^\top = 0 \\
+    &\implies W'_3 = F_2 \hat{X}^\top (\hat{X}\hat{X}^\top)^{-1}.
+\end{align*}
+We denote this by $\hat{W}'_3$, so that
+\[
+  \hat{W}'_3 = F_2 \hat{X}^\top (\hat{X}\hat{X}^\top)^{-1}.
+\]
+Thus $\hat{W}'_1 \in \R^{b \times a}$ and $\hat{W}'_3 \in \R^{d \times b}$.
+
+To conclude, we use $\hat{W}'_1$ and $\hat{W}'_3$ to initialise our 1HL network.
+
+\end{document}
