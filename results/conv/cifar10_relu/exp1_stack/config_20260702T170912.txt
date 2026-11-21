@@ -1,0 +1,34 @@
+Run timestamp : 20260702T170912
+Seed          : 1039998460
+Device        : mps
+
+== Transform T ==
+  name        : stack  (Exp 1)
+  D (channels): 192
+  pooling     : none
+
+== Teacher (3-conv) ==
+  conv1: Conv2d(3,8,  k=3, stride=2, pad=1) -> ReLU   (8x16x16)
+  conv2: Conv2d(8,16, k=3, stride=2, pad=1) -> ReLU   (16x8x8)
+  conv3: Conv2d(16,32,k=3, stride=2, pad=1)           (32x4x4, PRE-ReLU = LS target h^(3))
+  head : Linear(512,10)   (= W_1, reused frozen by students)
+
+== Student / random net (identical except conv init) ==
+  transform T -> (192x4x4)
+  conv : Conv2d(192,32, k=2, stride=1, pad=(0,1,0,1) asymmetric 'same') -> ReLU  (32x4x4)
+  head : Linear(512,10)   (= teacher's W_1, FROZEN)
+  student conv init : least-squares (ridge lambda_scale=0.001)
+  random  conv init : PyTorch default (Kaiming uniform)
+  LS residual (1/N)sum||W*T(x)-h^(3)||^2 : 930.544320  (N=50000)
+
+== Optimisation ==
+  optimiser        : Adam
+  learning rate    : 0.001
+  teacher epochs   : 15
+  fine-tune epochs : 10  (student & random; head frozen)
+  batch size       : 256
+
+== Test accuracy (%) ==
+  teacher : pre 9.00  post 58.45
+  student : pre 30.20  post 46.15
+  random  : pre 9.81  post 46.14

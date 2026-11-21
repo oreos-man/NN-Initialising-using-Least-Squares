@@ -1,0 +1,3 @@
+3HL-->0HL  -  5 runs
+
+  method viii  target n/a   | 5 runs | LS_init 87.09+/-0.32 | LS_final 92.10+/-0.10 | rand_final 92.36+/-0.10 | gap -0.260+/-0.186
