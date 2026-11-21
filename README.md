@@ -28,7 +28,7 @@ docs/                      method write-ups (PDF + LaTeX) and Key.docx (indexing
 src/dense/mothership.py    runs any dense experiment from its tuple; produced most dense results
 src/dense/old_Set_1.py     earlier runner; produced the 3HL->1HL (2,5), (4,3), (6,1) runs and two results.jsonl files
 src/dense/*.py             report builders and a CIFAR-10 diagnostic
-src/notebooks/             Set_1_v1.ipynb (the code of the 1HL->0HL and 2HL->0HL notebook runs) and Set_1_v2.ipynb
+src/notebooks/             Set_1_v1.ipynb: the code of the 1HL->0HL and 2HL->0HL notebook runs
 src/conv/                  conv_ls_experiment.py: the convolutional experiments
 results/dense/             one folder per configuration: <dataset>/<activation>/Set_<k>/<N>HL--><M>HL/(tuple)/runs.csv
 results/dense/summary.csv  mean and std of every configuration, plus the script that produced it
