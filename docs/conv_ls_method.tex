@@ -12,6 +12,7 @@
 \newcommand{\softmax}{\operatorname{softmax}}
 \newcommand{\R}{\mathbb{R}}
 \newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\pinv}[1]{#1^{+}}
 
 \title{Initialisation using least squares for convolutional neural networks}
 \author{Orion Stylianou}
@@ -43,7 +44,7 @@ Student's convolution matches the Teacher's, the rest of the two networks agree.
 \section{Set-up}
 
 Let $x_i \in \R^{3 \times 32 \times 32}$ be the $i$th of $n$ input images
-(normalised per colour channel).
+.
 
 \subsection{The Teacher}
 
@@ -90,9 +91,6 @@ uses the \emph{same} $W_1$ as the Teacher.
 Since $h_i'^{(1)}$ and $h_i^{(3)}$ have the same shape, if
 $h_i'^{(1)} \approx h_i^{(3)}$ then $h_i'^{(2)} \approx h_i^{(4)}$, and hence
 $f_{\theta'}(x_i) \approx f_\theta(x_i)$.
-
-\subsection{Padding}
-\label{sec:padding}
 
 For the output of the Student's convolution to be $4 \times 4$, the input
 $T(x_i)$ is padded with zeros (`same' padding). With a $2 \times 2$ kernel this
@@ -152,83 +150,27 @@ Differentiating with respect to $W$ and setting the gradient to zero gives
   \iff \frac{2}{n}\,(W P - Y)P^\top = 0
   \implies W = Y P^\top (P P^\top)^{-1}.
 \]
-We then reshape this $32 \times 4D$ matrix back into a
-$32 \times D \times 2 \times 2$ tensor, using the same $(d,u,v)$ order, and name
-it $\hat{W}'$.
+We name this $\hat{W}$, and reshape it back into a
+$32 \times D \times 2 \times 2$ tensor, using the same $(d,u,v)$ order, which we
+name $\hat{W}'$.
 
-\subsection{Invertibility and regularisation}
-\label{sec:ridge}
+\subsection{Invertibility and the pseudoinverse}
+\label{sec:pinv}
 
-The closed form above requires the Gram matrix $P P^\top \in \R^{4D \times 4D}$
-to be invertible. In the dense case we handled this with the pseudoinverse;
-here we instead add a small multiple of the identity, and minimise
+The closed form $W = Y P^\top (P P^\top)^{-1}$ requires the Gram matrix
+$P P^\top \in \R^{4D \times 4D}$ to be invertible, which holds if and only if
+$P$ has full row rank. If it does not, $P P^\top$ is singular and the inverse
+does not exist. In this case, exactly as in the dense case, we replace it with
+the Moore--Penrose pseudoinverse $\pinv{P}$ and take
 \[
-  \mathcal{L}_\lambda(W) = \frac{1}{n}\left(\norm{W P - Y}_F^2
-  + \lambda \norm{W}_F^2\right).
+  \hat{W} = Y\,\pinv{P}.
 \]
-Setting the gradient to zero now gives
-\[
-  \frac{2}{n}\left((W P - Y)P^\top + \lambda W\right) = 0
-  \implies W\left(P P^\top + \lambda I\right) = Y P^\top
-  \implies \hat{W} = Y P^\top \left(P P^\top + \lambda I\right)^{-1}.
-\]
-For $\lambda > 0$ the matrix $P P^\top + \lambda I$ is positive definite, so it
-is always invertible. As before, we reshape $\hat{W}$ into the tensor
-$\hat{W}' \in \R^{32 \times D \times 2 \times 2}$. We take
-\[
-  \lambda = 10^{-3} \cdot \frac{1}{4D}\operatorname{tr}\!\left(P P^\top\right),
-\]
-that is, $10^{-3}$ times the mean of the diagonal entries of $P P^\top$, so that
-$\lambda$ is in proportion to the size of the entries of $P P^\top$.
-
-In practice we do not compute the inverse; we solve the linear system
-$\hat{W}(P P^\top + \lambda I) = Y P^\top$ for $\hat{W}$ directly.
-
-\subsection{Computing the solution without forming $P$}
-
-The matrix $P$ has $16n$ columns. With all $n = 50{,}000$ training images this
-is $800{,}000$ columns, which is too large to hold in memory. However, the
-solution only needs
-\[
-  P P^\top \in \R^{4D \times 4D}
-  \qquad\text{and}\qquad
-  Y P^\top \in \R^{32 \times 4D},
-\]
-whose sizes do not depend on $n$. Since both are sums over the columns of $P$
-and $Y$, we split the images into batches, compute $P_b P_b^\top$ and
-$Y_b P_b^\top$ for each batch $b$, and add them up:
-\[
-  P P^\top = \sum_b P_b P_b^\top,
-  \qquad
-  Y P^\top = \sum_b Y_b P_b^\top.
-\]
-
-\subsection{Biases}
-
-Unlike the dense case, we do not absorb a bias here. Only the weights $W'$ are
-fitted, and the bias of the Student's convolution is set to zero.
-
-\subsection{Initialising and training the Student}
-
-We initialise the Student's convolution with $\hat{W}'$ (and zero bias), and
-copy the Teacher's trained $W_1$ into the Student's linear layer. $W_1$ is then
-\emph{frozen}: during training only the Student's convolution is updated.
-
-To measure the effect of the initialisation, we compare the Student with a
-network that is identical in every respect (same $T$, same convolution shape,
-same frozen $W_1$, same training) except that its convolution is initialised
-randomly, with PyTorch's default initialisation.
-
-\subsection{Checking the construction}
-
-The reshaping between $W'$ and $W$, and the padding, must be done in exactly the
-same way when building $P$ and when the Student's convolution is applied;
-otherwise the fitted weights are scrambled without any error being raised. To
-check this, before the experiments are run we draw a random tensor $W'_{\text{true}}$, form the
-\emph{linear} target $W'_{\text{true}} \, T(x)$ (no ReLU) for a batch of random
-inputs, and solve with $\lambda$ close to zero. For a linear target the least-squares
-solution must recover $W'_{\text{true}}$, and we require every entry to agree
-to within $10^{-3}$.
+This $\pinv{P}$ always exists and is unique, and it returns the
+minimum-Frobenius-norm solution among all minimisers of $\norm{W P - Y}_F^2$;
+when $P P^\top$ is invertible it reduces to the previous expression, since
+$\pinv{P} = P^\top (P P^\top)^{-1}$ in that case. As before, $\hat{W}$ is then
+reshaped into the tensor $\hat{W}' \in \R^{32 \times D \times 2 \times 2}$, and
+we initialise the Student's convolution with it.
 
 \section{The two experiments}
 \label{sec:experiments}
@@ -245,8 +187,7 @@ $3 \cdot 8 \cdot 8 = 192$ channels:
   \qquad c \in \{1,2,3\},\; u,v \in \{0,\dots,7\},\; p,q \in \{0,\dots,3\},
 \]
 so $D = 192$. No information is lost: every pixel appears exactly once. Here
-$4D = 768$, so $P \in \R^{768 \times 800{,}000}$ and
-$P P^\top \in \R^{768 \times 768}$.
+$4D = 768$, so $P \in \R^{768 \times 16n}$ and $W \in \R^{32 \times 768}$.
 
 \paragraph{Experiment 2 (pool).}
 The image is first average-pooled over $2 \times 2$ squares, from
@@ -262,10 +203,10 @@ $3 \cdot 4 \cdot 4 = 48$ channels:
   \qquad u,v \in \{0,\dots,3\},
 \]
 so $D = 48$. This loses information, but the Student's convolution is four times
-narrower. Here $4D = 192$, so $P \in \R^{192 \times 800{,}000}$ and
-$P P^\top \in \R^{192 \times 192}$.
+narrower. Here $4D = 192$, so $P \in \R^{192 \times 16n}$ and $W \in \R^{32 \times 192}$.
 
 In both experiments the Student's convolution maps $D$ channels to $32$, and is
-initialised with $\hat{W}'$ as described above.
+initialised with $\hat{W}'$ as described above. The Student is then trained on the
+same data set as the Teacher.
 
 \end{document}

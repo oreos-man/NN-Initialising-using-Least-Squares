@@ -7,98 +7,135 @@
 
 ## The idea
 
-Train a deep *teacher* network as usual. Then build a shallower *student*, and instead of initialising
-it randomly, fit each of its weight matrices by **least squares** to reproduce a block of consecutive
-operations in the teacher. Finally fine-tune the student, and compare it with an identical student
-that started from a random initialisation.
+Train a deep *Teacher* network as usual. Then build a shallower *Student* and, instead of initialising it randomly,
+fit its weights by **least squares** so that it reproduces part of the trained Teacher. The Student is then trained,
+and compared with an identical network that started from a random initialisation.
 
-**Dense networks.** An N-hidden-layer teacher is a sequence of 2N+1 operations
-(W1, σ, W2, σ, …, W_{N+1}). A student with M hidden layers has M+1 weight matrices. A tuple
-(n1, …, n_{M+1}) with Σ nk = 2N+1 says how many consecutive teacher operations each student matrix is
-fitted to. For example, `(2,3)` collapses a 2-hidden-layer teacher into a 1-hidden-layer student:
-the student's first matrix imitates W1 followed by σ, and its second imitates W2, σ, W3. Fits are done greedily, layer by
-layer, on the training set (bias absorbed by a column of ones). Full derivation:
-[`docs/dense_ls_method.pdf`](docs/dense_ls_method.pdf).
+- **Dense layers:** each Student weight matrix is fitted to a block of consecutive Teacher operations. An experiment is
+  indexed by a tuple, e.g. `(2,3)`: the Student's first matrix imitates the Teacher's first 2 operations (W1, ReLU), and its
+  second imitates the remaining 3 (W2, ReLU, W3). Method: [`docs/dense_ls_method.pdf`](docs/dense_ls_method.pdf).
+- **Convolutional layers:** three stride-2 convolutions are collapsed into one convolution, applied after a fixed
+  transform that moves spatial information into channels. The convolution is written as a matrix product, which turns it
+  into the same least-squares problem. Method: [`docs/conv_ls_method.pdf`](docs/conv_ls_method.pdf).
 
-**Convolutional layers.** Three stride-2 convolutions are collapsed into one convolution. A fixed,
-parameter-free reshuffle (`pixel_unshuffle`, optionally after average pooling) first moves spatial
-information into channels. The convolution is then rewritten as a matrix product (im2col), and solved
-as a ridge regression from accumulated moments PPᵀ and YPᵀ, so the patch matrix (~2.5 GB) is never built.
-Full write-up: [`docs/conv_ls_method.pdf`](docs/conv_ls_method.pdf).
-
-## Main results so far
-
-**Dense:** 164 configurations × 5 seeds = 820 runs, over MNIST, FashionMNIST and CIFAR-10, with ReLU, GELU and SiLU.
-Teacher widths [256, 128, 64]. Full table: [`results/dense/summary.csv`](results/dense/summary.csv).
-
-| Dataset | Configs | LS student beats random student | LS student beats its teacher | Best mean gain (pp) |
-|---|---|---|---|---|
-| MNIST | 74 | 76% (86% for 1HL students) | 53% | +0.66 |
-| FashionMNIST | 60 | 100% | 90% | +1.52 |
-| CIFAR-10 | 30 | 3% | 0% | +0.39 |
-
-- On MNIST and FashionMNIST the LS initialisation gives a small but consistent final-accuracy gain, and
-  the compressed one-hidden-layer student often ends up *better* than the deeper teacher.
-- Tuples that give the student's first layer only a short block of the teacher (e.g. `(1,4)`, `(2,3)`, `(1,6)`, `(2,5)`)
-  work best; giving the last layer a short block (e.g. `(5,2)`, `(6,1)`) works worst.
-- Some 3HL→2HL students on MNIST collapse during fine-tuning (visible as very large standard deviations in `summary.csv`, e.g. `(4,2,1)`).
-- On CIFAR-10 the advantage disappears and mostly reverses. Note that the "diverged" flag (final accuracy < 50%)
-  fires on every CIFAR-10 run simply because the teacher itself only reaches ~50%, so it is not meaningful there.
-
-**Early experiments (MNIST, ReLU, Set 1, run from notebooks before `mothership.py` existed):**
-1HL→0HL, 2HL→0HL and 3HL→0HL students (a single linear layer), and the first 2HL→1HL runs for `(2,3)`, `(3,2)` and `(4,1)`.
-For the 0HL students the LS initialisation gives a large head start (e.g. 3HL→0HL: 87.1% before any training) but finishes
-level with random initialisation (92.10% vs 92.36%).
-
-**Convolutional (CIFAR-10, ReLU, 6 seeds each; teacher 59.6%):**
-
-| Transform | LS init | Random init | LS final | Random final | Gap |
-|---|---|---|---|---|---|
-| Exp 1: stack (D = 192, lossless) | 31.3 | 9.7 | 38.02 | 38.98 | −0.96 |
-| Exp 2: pool + stack (D = 48, lossy) | 31.4 | 9.9 | 43.39 | 43.46 | −0.06 |
-
-The LS head start (~+21.5 points before training) is large, but fine-tuning erases it.
+The LaTeX source of both write-ups is in `docs/`. Implementation details that go beyond the general method
+(e.g. the conv code solves a slightly regularised system instead of using the pseudoinverse) are documented in the code.
 
 ## Repository layout
 
 ```
-docs/                 method write-ups (dense proof, conv method) and the experiment key
-src/dense/            mothership.py: runs any dense experiment from its tuple; report builders; CIFAR diagnostic
-src/conv/             conv_ls_experiment.py: the convolutional experiments
-src/notebooks/        Set_1_v1/v2.ipynb: the earlier notebook version of the dense pipeline
-results/dense/        runs.csv per configuration: <dataset>/<activation>/Set_<k>/<N>HL--><M>HL/(tuple)/
-results/dense/summary.csv   mean ± std of every configuration
-                      (MNIST/ReLU/Set_1 also holds the early notebook experiments: E*_.ipynb with outputs,
-                       results.jsonl and results_summary.txt)
-results/conv/         runs.csv and learning curves for Exp 1 and Exp 2
+docs/                      method write-ups (PDF + LaTeX) and Key.docx (indexing convention and Set definitions)
+src/dense/mothership.py    runs any dense experiment from its tuple; produced most dense results
+src/dense/old_Set_1.py     earlier runner; produced the 3HL->1HL (2,5), (4,3), (6,1) runs and two results.jsonl files
+src/dense/*.py             report builders and a CIFAR-10 diagnostic
+src/notebooks/             Set_1_v1.ipynb (the code of the 1HL->0HL and 2HL->0HL notebook runs) and Set_1_v2.ipynb
+src/conv/                  conv_ls_experiment.py: the convolutional experiments
+results/dense/             one folder per configuration: <dataset>/<activation>/Set_<k>/<N>HL--><M>HL/(tuple)/runs.csv
+results/dense/summary.csv  mean and std of every configuration, plus the script that produced it
+results/conv/              runs.csv and per-epoch learning curves for the two conv experiments
 ```
 
-Hyper-parameter "Sets" (all SGD, cross-entropy, no weight decay):
+## Hyper-parameters
+
+Dense "Sets" (all: SGD, no momentum, cross-entropy, no weight decay, batch size 64, teacher widths [256, 128, 64]):
 
 | Set | Teacher LR | Student LR | Teacher epochs | Student epochs | Momentum | Used for |
 |---|---|---|---|---|---|---|
 | 1 | 0.01 | 0.01 | 20 | 20 | 0 | MNIST, FashionMNIST |
-| 2 | 0.002 | 0.01 | 100 | 20 | 0 | (not run yet) |
+| 2 | 0.002 | 0.01 | 100 | 20 | 0 | not used in these results |
 | 3 | 0.01 | 0.002 | 20 | 100 | 0 | MNIST, FashionMNIST |
 | 4 | 0.01 | 0.01 | 100 | 100 | 0.9 | CIFAR-10 |
 
+Conv experiments: SGD, learning rate 0.05, momentum 0.9, batch size 256, cross-entropy. Trial 1 used 15 Teacher epochs
+and 10 fine-tuning epochs; trials 2-6 used 20 and 20. The two schedules are reported separately below.
+
+## Results
+
+All accuracies are test accuracies in %. "Gap" is LS-initialised Student final accuracy minus randomly initialised
+Student final accuracy, in percentage points. Every number below averages only runs that used identical settings.
+
+### Dense, run with `mothership.py` / `old_Set_1.py` (5 seeds per configuration, 820 runs)
+
+Each row groups configurations with the same dataset, Set and depths, across ReLU, GELU and SiLU. Per-configuration
+means and standard deviations are in [`results/dense/summary.csv`](results/dense/summary.csv).
+
+| Dataset | Set | Teacher -> Student | Configurations | LS beats random | LS Student beats its Teacher | Range of mean gap (pp) |
+|---|---|---|---|---|---|---|
+| MNIST | 1 | 2HL -> 1HL | 11 | 11/11 | 9/11 | +0.27 to +0.62 |
+| MNIST | 1 | 3HL -> 1HL | 18 | 14/18 | 9/18 | -0.44 to +0.59 |
+| MNIST | 1 | 3HL -> 2HL (ReLU only) | 15 | 5/15 | 5/15 | -64.60 to +0.46 |
+| MNIST | 3 | 2HL -> 1HL | 12 | 12/12 | 8/12 | +0.15 to +0.66 |
+| MNIST | 3 | 3HL -> 1HL | 18 | 14/18 | 8/18 | -0.38 to +0.60 |
+| FashionMNIST | 1 | 2HL -> 1HL | 12 | 12/12 | 12/12 | +0.56 to +1.30 |
+| FashionMNIST | 1 | 3HL -> 1HL | 18 | 18/18 | 13/18 | +0.11 to +1.52 |
+| FashionMNIST | 3 | 2HL -> 1HL | 12 | 12/12 | 12/12 | +0.77 to +1.40 |
+| FashionMNIST | 3 | 3HL -> 1HL | 18 | 18/18 | 17/18 | +0.09 to +1.49 |
+| CIFAR-10 | 4 | 2HL -> 1HL | 12 | 0/12 | 0/12 | -8.91 to -0.58 |
+| CIFAR-10 | 4 | 3HL -> 1HL | 18 | 1/18 | 0/18 | -7.82 to +0.39 |
+
+- On MNIST and FashionMNIST the LS initialisation gives a small final-accuracy gain in most configurations, and the
+  one-hidden-layer Student often ends up more accurate than its deeper Teacher.
+- In the MNIST 3HL -> 2HL experiments, 10 of the 75 LS-initialised runs collapsed during training (final accuracy below
+  half the Teacher's). This is what produces the large negative gaps in that row; the affected configurations are listed
+  in `summary.csv` (`collapsed_runs`).
+- On CIFAR-10 the LS initialisation is worse than random in almost every configuration.
+
+**Provenance.** 795 of the 820 runs are matched, by seed, to the `mothership.py` log of the launch that produced them,
+and each configuration's 5 runs come from a single launch. 15 runs (MNIST, ReLU, Set 1, 3HL -> 1HL `(2,5)`, `(4,3)`,
+`(6,1)`) were produced by `old_Set_1.py`, whose settings are identical to Set 1. The remaining 10 runs (MNIST, ReLU,
+Set 1, 2HL -> 1HL `(2,3)` and `(4,1)`, run on 18 June 2026) have no surviving log, so their settings cannot be confirmed
+from the records. The `source` column of `summary.csv` gives this for every configuration.
+
+### Dense, early runs (MNIST, ReLU)
+
+Run before `mothership.py` existed: SGD, learning rate 0.01 for Teacher and Student, 20 epochs each, batch size 64,
+Teacher widths [256, 128] (2HL) or [256, 128, 64] (3HL). These are separate runs from the ones above and are not
+included in that table.
+
+| Experiment | Produced by | Runs | Teacher | LS Student before training | LS Student final | Random final | Gap |
+|---|---|---|---|---|---|---|---|
+| 1HL -> 0HL | notebook (`1HL-->0HL/E*_.ipynb`) | 5 | 97.45 ± 0.03 | 88.96 ± 0.17 | 92.35 ± 0.10 | 92.34 ± 0.08 | +0.02 ± 0.09 |
+| 2HL -> 0HL | notebook (`2HL-->0HL/E*_.ipynb`) | 5 | 97.65 ± 0.07 | 88.13 ± 0.28 | 92.33 ± 0.10 | 92.35 ± 0.07 | -0.02 ± 0.16 |
+| 3HL -> 0HL | `old_Set_1.py` (`results.jsonl`) | 5 | 97.71 ± 0.07 | 87.09 ± 0.36 | 92.10 ± 0.11 | 92.36 ± 0.12 | -0.26 ± 0.21 |
+| 2HL -> 1HL `(2,3)` | notebook (`(2,3)/E*_.ipynb`) | 6 | 97.67 ± 0.11 | 95.32 ± 0.15 | 98.02 ± 0.05 | 97.46 ± 0.08 | +0.56 ± 0.08 |
+| 2HL -> 1HL `(3,2)` | notebook (`(3,2)/E*_.ipynb`) | 5 | 97.69 ± 0.07 | 93.55 ± 0.58 | 97.47 ± 0.28 | 97.37 ± 0.07 | +0.10 ± 0.31 |
+| 2HL -> 1HL `(4,1)` | `old_Set_1.py` (`results.jsonl`) | 5 | 97.66 ± 0.12 | 91.42 ± 0.42 | 97.60 ± 0.08 | 97.32 ± 0.06 | +0.28 ± 0.08 |
+
+For the linear (0HL) Students the LS initialisation gives a large head start (about 87-89% before any training), but
+by the end of training the LS and randomly initialised Students are level.
+
+### Convolutional (CIFAR-10, ReLU)
+
+| Transform | Schedule (Teacher / fine-tune epochs) | Trials | Teacher | LS before training | Random before training | LS final | Random final | Gap |
+|---|---|---|---|---|---|---|---|---|
+| Exp 1: stack (D = 192) | 20 / 20 | 5 | 59.86 ± 0.68 | 31.52 ± 1.20 | 9.66 ± 1.24 | 36.39 ± 1.07 | 37.55 ± 1.38 | -1.16 ± 2.11 |
+| Exp 2: pool (D = 48) | 20 / 20 | 5 | 59.86 ± 0.68 | 31.63 ± 1.49 | 9.71 ± 1.29 | 42.77 ± 0.76 | 42.89 ± 0.83 | -0.12 ± 0.57 |
+| Exp 1: stack (D = 192) | 15 / 10 | 1 | 58.45 | 30.20 | 9.81 | 46.15 | 46.14 | +0.01 |
+| Exp 2: pool (D = 48) | 15 / 10 | 1 | 58.45 | 30.18 | 10.51 | 46.53 | 46.29 | +0.24 |
+
+Within each trial, both experiments share the same Teacher. The LS initialisation gives a head start of about 22 points
+before training, which disappears during fine-tuning. With the 20 / 20 schedule, the pooled transform finishes about
+6 points higher than the stacked one.
+
 ## Running
 
-All experiments were run on CPU, single-threaded, from the terminal. Every run's seed is recorded in its `runs.csv`.
-Before running, set `ROOT` at the top of `mothership.py` to where you want results written.
+The `mothership.py` runs were done on CPU from the terminal; every run's seed is recorded in its `runs.csv`.
+Before running, set `ROOT` at the top of `mothership.py` (and `CONV_ROOT` in `conv_ls_experiment.py`) to where you
+want results written.
 
 ```bash
 pip install -r requirements.txt
 python src/dense/mothership.py            # runs the batch configured at the top of the file
 python src/dense/mothership.py --report   # rebuilds reports from the runs.csv files
-python src/conv/conv_ls_experiment.py
+python src/conv/conv_ls_experiment.py --reps 5
 ```
 
 Datasets are downloaded automatically by torchvision and are not stored in the repo.
 
 ## To do
 
-- [ ] Re-run the truncated conv seed and the diverged 3HL→2HL MNIST runs
+- [ ] Decide whether to re-run conv trial 1 with the 20 / 20 schedule, so all six trials are comparable
+- [ ] Investigate the collapsed MNIST 3HL -> 2HL runs
 - [ ] Add result figures to this README
 - [ ] Dataset disentanglement (per-class SVD initialisation): next direction
 
